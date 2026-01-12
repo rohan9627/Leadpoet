@@ -71,8 +71,34 @@ class Miner(BaseMinerNeuron):
         self._bg_interval: int = 60
         self._miner_hotkey: Optional[str] = None
         
+        # Daily submission limit tracking
+        self.max_leads_per_day = int(os.environ.get("MAX_LEADS_PER_DAY", "400"))
+        self.daily_submissions = 0
+        self.daily_reset_date = datetime.now(timezone.utc).date()
+        self.daily_limit_reached = False
+        
         bt.logging.info(f"✅ Miner initialized (using trustless gateway - no JWT tokens)")
+        bt.logging.info(f"📊 Daily submission limit: {self.max_leads_per_day} leads/day")
 
+    def _check_and_reset_daily_counter(self):
+        """Check if new day and reset daily submission counter."""
+        today = datetime.now(timezone.utc).date()
+        if today != self.daily_reset_date:
+            self.daily_submissions = 0
+            self.daily_reset_date = today
+            self.daily_limit_reached = False
+            # Clear the environment variable flag
+            os.environ.pop("DAILY_LIMIT_REACHED", None)
+            bt.logging.info(f"🔄 Daily counter reset. New limit: {self.max_leads_per_day} leads")
+            # Resume sourcing if it was paused due to limit
+            if not self.sourcing_mode:
+                self.resume_sourcing()
+    
+    def _check_daily_limit(self) -> bool:
+        """Check if daily submission limit has been reached."""
+        self._check_and_reset_daily_counter()
+        return self.daily_submissions >= self.max_leads_per_day
+    
     def pause_sourcing(self):
         print("⏸️ Pausing sourcing (cancel background task)…")
         self.sourcing_mode = False
@@ -176,13 +202,35 @@ class Miner(BaseMinerNeuron):
         print(f"🔄 Starting continuous sourcing loop (interval: {interval}s)")
         while True:
             try:
+                # Check daily limit first - stop if reached
+                if self._check_daily_limit():
+                    if not self.daily_limit_reached:
+                        self.daily_limit_reached = True
+                        self.pause_sourcing()
+                        # Set environment variable to prevent API calls in get_leads
+                        os.environ["DAILY_LIMIT_REACHED"] = "true"
+                        hours_until_reset = 24 - datetime.now(timezone.utc).hour
+                        print(f"\n🛑 Daily submission limit reached: {self.daily_submissions}/{self.max_leads_per_day}")
+                        print(f"⏸️  Sourcing paused. API calls stopped to conserve credits.")
+                        print(f"⏰ Resumes automatically at midnight UTC (~{hours_until_reset} hours)")
+                    await asyncio.sleep(60)  # Check every minute for new day
+                    continue
+                
                 if not self.sourcing_mode:
                     await asyncio.sleep(1)
                     continue
                 with self.sourcing_lock:
                     if not self.sourcing_mode:
                         continue
-                    print("\n🔄 Sourcing new leads...")
+                    
+                    # Check limit again inside lock
+                    if self._check_daily_limit():
+                        continue
+                    
+                    remaining = self.max_leads_per_day - self.daily_submissions
+                    print(f"\n🔄 Sourcing new leads... (Remaining today: {remaining}/{self.max_leads_per_day})")
+                
+                # Only make API calls if under limit
                 new_leads = await get_leads(1, industry=None, region=None)
                 
                 # Process leads through source provenance validation (protocol level)
@@ -265,7 +313,17 @@ class Miner(BaseMinerNeuron):
                         
                         if verification_result:
                             verified_count += 1
+                            self.daily_submissions += 1
                             print(f"✅ Verified: {business_name} (backends: {verification_result['storage_backends']})")
+                            print(f"📊 Daily submissions: {self.daily_submissions}/{self.max_leads_per_day}")
+                            
+                            # Check if limit reached after this submission
+                            if self.daily_submissions >= self.max_leads_per_day:
+                                print(f"\n🛑 Daily limit reached: {self.daily_submissions}/{self.max_leads_per_day}")
+                                print("⏸️  Stopping further submissions and API calls for today")
+                                self.daily_limit_reached = True
+                                self.pause_sourcing()
+                                break  # Exit lead submission loop
                         else:
                             print(f"⚠️  Verification failed: {business_name}")
                     

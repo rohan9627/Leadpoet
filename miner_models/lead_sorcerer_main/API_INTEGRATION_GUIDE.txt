@@ -1,0 +1,576 @@
+================================================================================
+LEADPOET API INTEGRATION GUIDE
+Selenium, HuggingFace, and ScrapingDog Implementation
+================================================================================
+
+This document explains how the three API replacements work in the Leadpoet
+lead generation system and how to extract data in JSON format according to
+the unified_lead_record.json schema.
+
+RECOMMENDED STACK:
+- Search: ScrapingDog (200,000 credits/month, $40/month Lite plan)
+- LLM: Ollama Local or HuggingFace (Free tier)
+- Crawling: Selenium (Free, local execution)
+
+================================================================================
+1. SCRAPINGDOG - SEARCH ENGINE REPLACEMENT (RECOMMENDED)
+================================================================================
+
+PURPOSE:
+--------
+ScrapingDog replaces Google Search Engine (GSE) for domain discovery. It provides
+Google search results via API with generous credit limits suitable for mining.
+
+PLAN DETAILS (Lite - Recommended):
+----------------------------------
+- Price: $40/month
+- Credits: 200,000/month
+- Google Search: 5 credits per request
+- Effective searches: 40,000 searches/month
+- Concurrency: 5 concurrent requests
+- Perfect for: 400 unique leads/day mining operations
+
+HOW IT WORKS:
+-------------
+1. The ScrapingDogClient (scrapingdog_client.py) sends search queries to ScrapingDog
+2. ScrapingDog returns Google search results in JSON format
+3. Results are transformed to match the GSE format for compatibility
+4. Credit tracking prevents exceeding daily limits
+5. Each search result contains:
+   - Title: Page title
+   - Link: URL of the result
+   - Snippet: Description/summary
+   - Rank: Position in search results
+
+INTEGRATION:
+------------
+Location: miner_models/lead_sorcerer_main/src/scrapingdog_client.py
+
+Usage in domain.py:
+- Replace GSESearchClient with ScrapingDogClient
+- Set SCRAPINGDOG_API_KEY environment variable
+- API endpoint: https://api.scrapingdog.com/google
+
+Example:
+--------
+```python
+from src.scrapingdog_client import ScrapingDogClient
+
+client = ScrapingDogClient(
+    api_key="your_key",
+    semaphore_pool=pool,
+    max_credits_per_day=10000,  # Safety limit
+    credits_per_request=5  # Google Search uses 5 credits
+)
+results = await client.search("dental software companies", page=1)
+
+# Check credit usage
+stats = client.get_credit_stats()
+print(f"Credits used: {stats['daily_credits_used']}")
+```
+
+CREDIT MANAGEMENT:
+-----------------
+The client includes built-in safeguards:
+- Daily credit limits (prevents exhaustion)
+- Automatic daily reset tracking
+- Usage monitoring and alerts
+- Credit statistics API
+
+For 400 leads/day:
+- Typical usage: 12,000-24,000 credits/month (6-12% of limit)
+- Worst case: 24,000 credits/month (12% of limit)
+- Very safe with 8-16x headroom
+
+DATA EXTRACTION:
+----------------
+ScrapingDog returns data in this format:
+{
+  "items": [
+    {
+      "title": "Company Name",
+      "link": "https://example.com",
+      "snippet": "Company description...",
+      "rank": 1
+    }
+  ],
+  "searchInformation": {
+    "totalResults": "1000000"
+  }
+}
+
+This is automatically transformed to match the unified_lead_record.json schema
+in the "provenance.discovery_evidence" field.
+
+================================================================================
+2. HUGGINGFACE - LLM SCORING REPLACEMENT
+================================================================================
+
+PURPOSE:
+--------
+HuggingFace Inference API replaces OpenRouter for LLM-based domain scoring.
+It uses free/open-source models to evaluate if companies match the ICP.
+
+FREE TIER LIMITS:
+-----------------
+- Free tier available with API key
+- Model loading time: 30-60 seconds (first request)
+- Rate limits vary by model
+- Recommended: meta-llama/Llama-3.2-3B-Instruct (free tier friendly)
+
+HOW IT WORKS:
+-------------
+1. The HuggingFaceScorer (huggingface_scorer.py) sends prompts to HuggingFace
+2. HuggingFace runs the model inference and returns JSON response
+3. Response is parsed to extract:
+   - Score: 0.0 to 1.0 (ICP match score)
+   - Reason: Explanation of the score
+   - Flags: List of disqualifying factors
+
+INTEGRATION:
+------------
+Location: miner_models/lead_sorcerer_main/src/huggingface_scorer.py
+
+Usage in domain.py:
+- Replace LLMScorer with HuggingFaceScorer
+- Set HUGGINGFACE_API_KEY environment variable
+- API endpoint: https://api-inference.huggingface.co/models/{model_name}
+
+Example:
+--------
+```python
+from src.huggingface_scorer import HuggingFaceScorer
+
+scorer = HuggingFaceScorer(
+    api_key="your_key",
+    semaphore_pool=pool,
+    model_name="meta-llama/Llama-3.2-3B-Instruct"
+)
+score, reason, flags, model, fingerprint = await scorer.score_domain(
+    title="Company Name",
+    snippet="Description",
+    query="search query",
+    icp_text="ICP description"
+)
+```
+
+DATA EXTRACTION:
+----------------
+HuggingFace returns JSON in this format:
+{
+  "score": 0.85,
+  "reason": "Company matches ICP criteria: healthcare industry, 50-200 employees, US-based",
+  "flags": []
+}
+
+This is stored in unified_lead_record.json in:
+- "icp.pre_score": The score value
+- "icp.pre_reason": The reason text
+- "icp.pre_flags": The flags array
+- "icp.scoring_meta.model": The model name used
+
+MODEL RECOMMENDATIONS:
+----------------------
+Free Tier Models:
+- meta-llama/Llama-3.2-3B-Instruct (Recommended)
+- mistralai/Mistral-7B-Instruct-v0.2
+- microsoft/Phi-3-mini-4k-instruct
+
+Note: First request may take 30-60 seconds to load the model.
+
+================================================================================
+3. SELENIUM - WEB CRAWLING REPLACEMENT
+================================================================================
+
+PURPOSE:
+--------
+Selenium replaces Firecrawl for web scraping and data extraction. It uses
+a headless browser to navigate websites and extract company/contact information.
+
+REQUIREMENTS:
+-------------
+- Chrome or Firefox browser installed
+- ChromeDriver or GeckoDriver (automatically managed by Selenium 4+)
+- Python selenium package: pip install selenium
+
+HOW IT WORKS:
+-------------
+1. The SeleniumCrawler (selenium_crawler.py) launches a headless browser
+2. Navigates to company websites
+3. Extracts structured data using:
+   - HTML parsing
+   - CSS selectors
+   - Regular expressions
+   - Text pattern matching
+4. Returns data matching Firecrawl format
+
+INTEGRATION:
+------------
+Location: miner_models/lead_sorcerer_main/src/selenium_crawler.py
+
+Usage in crawl.py:
+- Replace Firecrawl client with SeleniumCrawler
+- No API key required (uses local browser)
+- Configure headless mode for server environments
+
+Example:
+--------
+```python
+from src.selenium_crawler import SeleniumCrawler
+
+crawler = SeleniumCrawler(
+    semaphore_pool=pool,
+    headless=True,
+    timeout=30,
+    browser="chrome"
+)
+data = await crawler.extract_from_url("https://example.com", icp_config)
+```
+
+DATA EXTRACTION:
+----------------
+Selenium extracts data in this format:
+{
+  "company": {
+    "name": "Company Name",
+    "description": "Company description",
+    "industry": "Technology",
+    "hq_location": "San Francisco, CA",
+    "employee_count": "50-200",
+    "founded_year": 2020,
+    "revenue_range": "$1M-$5M",
+    "specialties": ["Software", "SaaS"],
+    "intent": {
+      "business_intent_score": 0.75,
+      "intent_signals": ["for sale", "seeking partners"],
+      "intent_category": "high"
+    }
+  },
+  "team_members": [
+    {
+      "name": "John Doe",
+      "role": "CEO",
+      "email": null,
+      "phone": null,
+      "decision_maker": true
+    }
+  ]
+}
+
+This is mapped to unified_lead_record.json in:
+- "company.*": All company fields
+- "contacts[]": Team members become contacts
+- "company.intent": Stored in company metadata
+
+EXTRACTION METHODS:
+-------------------
+Company Information:
+- Name: Extracted from <title>, <h1>, or meta tags
+- Description: From meta description or first paragraph
+- Location: Pattern matching for addresses
+- Employee count: Regex patterns for "X employees"
+- Founded year: Regex for "founded in YYYY"
+- Revenue: Pattern matching for revenue mentions
+
+Team Members:
+- Searches for team/about/leadership pages
+- Extracts name-role patterns using regex
+- Identifies decision makers by role keywords
+- Limits to 10 most important contacts
+
+Intent Analysis:
+- Keyword-based scoring using ICP configuration
+- Checks for high/medium/low intent signals
+- Calculates business_intent_score (0.0-1.0)
+
+================================================================================
+4. JSON DATA FORMAT - UNIFIED LEAD RECORD SCHEMA
+================================================================================
+
+All three APIs contribute data to the unified_lead_record.json schema:
+
+FROM SERPAPI (Domain Discovery):
+---------------------------------
+{
+  "provenance": {
+    "queries": ["search query 1", "search query 2"],
+    "discovery_evidence": [
+      {
+        "url": "https://example.com",
+        "title": "Company Name",
+        "snippet": "Description",
+        "query": "search query",
+        "page_index": 1,
+        "rank_on_page": 1,
+        "fetched_at": "2024-01-01T00:00:00Z",
+        "domain": "example.com"
+      }
+    ]
+  }
+}
+
+FROM HUGGINGFACE (ICP Scoring):
+-------------------------------
+{
+  "icp": {
+    "pre_score": 0.85,
+    "pre_reason": "Matches ICP criteria",
+    "pre_flags": [],
+    "pre_pass": true,
+    "scoring_meta": {
+      "method": "llm",
+      "model": "meta-llama/Llama-3.2-3B-Instruct",
+      "prompt_fingerprint": "abc123...",
+      "temperature": 0.0
+    }
+  }
+}
+
+FROM SELENIUM (Company Data):
+-----------------------------
+{
+  "company": {
+    "name": "Company Name",
+    "description": "Description",
+    "industry": "Technology",
+    "hq_location": "San Francisco, CA",
+    "employee_count": "50-200",
+    "founded_year": 2020,
+    "revenue_range": "$1M-$5M",
+    "specialties": ["Software", "SaaS"],
+    "tech_stack": [],
+    "socials": {
+      "linkedin": "https://linkedin.com/company/example"
+    }
+  },
+  "contacts": [
+    {
+      "contact_id": "uuid-here",
+      "full_name": "John Doe",
+      "role": "CEO",
+      "department": null,
+      "decision_maker": true,
+      "email": null,
+      "phone": null,
+      "linkedin": null
+    }
+  ],
+  "icp": {
+    "crawl_score": 0.75,
+    "crawl_reason": "Post-crawl ICP evaluation"
+  }
+}
+
+COMPLETE JSON STRUCTURE:
+------------------------
+The final unified_lead_record.json contains:
+- lead_id: UUID5 identifier
+- domain: Normalized domain name
+- company: All company information
+- contacts: Array of contact records
+- icp: Pre-score and crawl-score with reasons
+- provenance: Discovery evidence and timestamps
+- status: Pipeline status (new, scored, crawled, etc.)
+- status_history: Array of status changes
+- audit: Array of audit entries
+- cost: Cost breakdown by stage
+
+================================================================================
+5. SETUP INSTRUCTIONS
+================================================================================
+
+ENVIRONMENT VARIABLES:
+---------------------
+```bash
+# ScrapingDog (Recommended: Lite plan $40/month, 200K credits)
+export SCRAPINGDOG_API_KEY="your_scrapingdog_key"
+
+# HuggingFace (Free tier available) OR Ollama (local, free)
+export HUGGINGFACE_API_KEY="your_huggingface_key"  # Optional if using Ollama
+
+# Selenium (No API key needed, but Chrome must be installed)
+# Install ChromeDriver: pip install webdriver-manager
+```
+
+INSTALLATION:
+-------------
+```bash
+# Install required packages
+pip install selenium httpx
+
+# For ScrapingDog, no additional package needed (uses httpx)
+# Get API key from: https://www.scrapingdog.com/
+
+# For Selenium, also install ChromeDriver manager
+pip install webdriver-manager
+
+# Or install ChromeDriver manually:
+# Linux: sudo apt-get install chromium-chromedriver
+# macOS: brew install chromedriver
+# Windows: Download from https://chromedriver.chromium.org/
+
+# For Ollama (local LLM, recommended):
+# Install Ollama: https://ollama.ai/
+# Then: ollama pull llama3.2:3b
+```
+
+CONFIGURATION:
+--------------
+Update domain.py:
+- Replace GSESearchClient import with ScrapingDogClient
+- Replace LLMScorer import with HuggingFaceScorer or OllamaScorer
+- Update environment variable names (SCRAPINGDOG_API_KEY)
+
+Update crawl.py:
+- Replace Firecrawl import with SeleniumCrawler
+- Update extraction method calls
+- Configure browser options
+
+COSTS CONFIGURATION:
+--------------------
+Update config/costs.yaml:
+```yaml
+scrapingdog:
+  unit: 'request'
+  usd_per_unit: 0.001  # $40/month for 200K credits = $0.0002 per credit, 5 credits per request
+
+huggingface:
+  unit: '1k_tokens'
+  usd_per_unit: 0.0  # Free tier
+
+ollama:
+  unit: '1k_tokens'
+  usd_per_unit: 0.0  # Local execution, no API cost
+
+selenium:
+  unit: 'extract'
+  usd_per_unit: 0.0  # Local execution, no API cost
+```
+
+================================================================================
+6. RATE LIMITS & BEST PRACTICES
+================================================================================
+
+SCRAPINGDOG:
+------------
+- Lite plan: 200,000 credits/month ($40/month)
+- Google Search: 5 credits per request = 40,000 searches/month
+- Rate limit: 5 concurrent requests
+- Best practice: 
+  * Use daily credit limits (10,000 credits/day recommended)
+  * Cache results aggressively (72h TTL)
+  * Rotate queries to find unique leads
+  * Monitor credit usage with get_credit_stats()
+- Monitor usage at: https://www.scrapingdog.com/dashboard
+
+HUGGINGFACE:
+------------
+- Free tier: Varies by model
+- Model loading: 30-60 seconds first request
+- Best practice: Reuse same model, handle 503 errors
+- Monitor at: https://huggingface.co/settings/tokens
+
+SELENIUM:
+---------
+- No API limits (local execution)
+- Resource intensive: CPU and memory
+- Best practice: Use headless mode, limit concurrent crawls
+- Timeout: Set reasonable timeouts (30-60 seconds)
+
+================================================================================
+7. TROUBLESHOOTING
+================================================================================
+
+SCRAPINGDOG ISSUES:
+-------------------
+- 402 Error: Credits exhausted
+- Solution: Upgrade plan or wait for monthly reset
+- Daily limit reached: Increase max_credits_per_day or optimize queries
+- Check usage: Use client.get_credit_stats() or dashboard
+- Low efficiency: Reduce max_pages, increase cache TTL, use query rotation
+
+HUGGINGFACE ISSUES:
+-------------------
+- 503 Error: Model is loading (first request)
+- Solution: Wait 30-60 seconds and retry
+- Timeout: Increase timeout to 60+ seconds
+- Invalid JSON: Response may need parsing/cleaning
+
+SELENIUM ISSUES:
+----------------
+- WebDriverException: ChromeDriver not found
+- Solution: Install ChromeDriver or use webdriver-manager
+- TimeoutException: Page load timeout
+- Solution: Increase timeout or check network
+- Memory issues: Limit concurrent crawlers
+
+================================================================================
+8. DATA EXTRACTION EXAMPLES
+================================================================================
+
+EXAMPLE 1: Domain Discovery Flow
+--------------------------------
+1. SerpAPI searches for "dental software companies"
+2. Returns 10 results with titles, URLs, snippets
+3. HuggingFace scores each result against ICP
+4. Results with score >= 0.7 are kept
+5. Data stored in provenance.discovery_evidence
+
+EXAMPLE 2: Company Crawling Flow
+---------------------------------
+1. Selenium navigates to company website
+2. Extracts company name, description, location
+3. Finds team page and extracts contacts
+4. Analyzes intent signals from page content
+5. Data stored in company.* and contacts[] fields
+
+EXAMPLE 3: Complete Lead Record
+--------------------------------
+{
+  "lead_id": "550e8400-e29b-41d4-a716-446655440000",
+  "domain": "example.com",
+  "company": {
+    "name": "Example Corp",
+    "description": "Software company",
+    "industry": "Technology",
+    "hq_location": "San Francisco, CA",
+    "employee_count": "50-200"
+  },
+  "contacts": [
+    {
+      "contact_id": "660e8400-e29b-41d4-a716-446655440001",
+      "full_name": "John Doe",
+      "role": "CEO",
+      "decision_maker": true
+    }
+  ],
+  "icp": {
+    "pre_score": 0.85,
+    "pre_reason": "Matches ICP",
+    "pre_pass": true,
+    "crawl_score": 0.80,
+    "crawl_reason": "Post-crawl validation"
+  },
+  "provenance": {
+    "queries": ["dental software"],
+    "discovery_evidence": [...],
+    "scored_at": "2024-01-01T00:00:00Z",
+    "crawled_at": "2024-01-01T00:05:00Z"
+  },
+  "status": "crawled",
+  "cost": {
+    "domain_usd": 0.0,
+    "crawl_usd": 0.0,
+    "total_usd": 0.0
+  }
+}
+
+================================================================================
+END OF DOCUMENT
+================================================================================
+
+For questions or issues, refer to:
+- SerpAPI docs: https://serpapi.com/search-api
+- HuggingFace docs: https://huggingface.co/docs/api-inference
+- Selenium docs: https://www.selenium.dev/documentation/
+

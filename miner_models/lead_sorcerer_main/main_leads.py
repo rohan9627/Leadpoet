@@ -235,48 +235,143 @@ else:
                 return default
             return str(value)
 
+        # Extract location information (country, state, city)
+        # Try multiple sources: locations array, hq_location string, hq_country
+        country = ""
+        state = ""
+        city = ""
+        
+        # First try: locations array (preferred - structured data)
+        locations = company.get("locations", [])
+        if locations and isinstance(locations, list) and len(locations) > 0:
+            primary_location = locations[0]
+            if isinstance(primary_location, dict):
+                country = safe_str(primary_location.get("country", ""))
+                state = safe_str(primary_location.get("state", ""))
+                city = safe_str(primary_location.get("city", ""))
+        
+        # Second try: hq_location string (parse if needed)
+        if not country and not city:
+            hq_location = safe_str(company.get("hq_location", ""))
+            if hq_location:
+                # Try to parse "City, State, Country" format
+                parts = [p.strip() for p in hq_location.split(",")]
+                if len(parts) >= 1:
+                    city = parts[0]
+                if len(parts) >= 2:
+                    state = parts[1]
+                if len(parts) >= 3:
+                    country = parts[2]
+        
+        # Third try: hq_country field
+        if not country:
+            country = safe_str(company.get("hq_country", ""))
+        
+        # Extract company LinkedIn from socials
+        company_linkedin = ""
+        socials = company.get("socials", {})
+        if isinstance(socials, dict):
+            company_linkedin = safe_str(socials.get("linkedin", ""))
+        
+        # Extract source_url from provenance
+        source_url = ""
+        provenance = lead_record.get("provenance", {})
+        discovery_evidence = provenance.get("discovery_evidence", [])
+        if discovery_evidence and len(discovery_evidence) > 0:
+            # Get URL from first discovery evidence
+            source_url = safe_str(discovery_evidence[0].get("url", ""))
+        
+        # Fallback: use domain as source_url if no discovery evidence
+        if not source_url:
+            domain = lead_record.get("domain", "")
+            if domain:
+                source_url = f"https://{domain}"
+        
+        # Extract employee_count
+        employee_count = safe_str(company.get("employee_count", ""))
+        
         # Build the enhanced format with all requested fields
         legacy_lead = {
-            "business":
-            safe_str(company.get("name")),
-            "description":
-            safe_str(company.get("description")),
-            "full_name":
-            full_name,
-            "first":
-            first_name,
-            "last":
-            last_name,
-            "email":
-            email,
-            "phone_numbers":
-            company.get("phone_numbers", []),
-            "website":
-            f"https://{safe_str(lead_record.get('domain'))}"
-            if lead_record.get('domain') else "",
-            "industry":
-            safe_str(company.get("industry")),
-            "sub_industry":
-            safe_str(company.get("sub_industry")),
-            "role":
-            job_title,
-            "linkedin":
-            linkedin,  # Add LinkedIn URL for gateway required field check
-            "region":
-            safe_str(company.get("hq_location")),
-            "founded_year":
-            safe_str(company.get("founded_year")),
-            "ownership_type":
-            safe_str(company.get("ownership_type")),
-            "company_type":
-            safe_str(company.get("company_type")),
-            "number_of_locations":
-            safe_str(company.get("number_of_locations")),
-            "socials":
-            company.get("socials", {}),
+            "business": safe_str(company.get("name")),
+            "description": safe_str(company.get("description")),
+            "full_name": full_name,
+            "first": first_name,
+            "last": last_name,
+            "email": email,
+            "phone_numbers": company.get("phone_numbers", []),
+            "website": f"https://{safe_str(lead_record.get('domain'))}" if lead_record.get('domain') else "",
+            "industry": safe_str(company.get("industry")),
+            "sub_industry": safe_str(company.get("sub_industry")),
+            "role": job_title,
+            "linkedin": linkedin,
+            "company_linkedin": company_linkedin,  # REQUIRED field
+            "country": country,  # REQUIRED field
+            "state": state,  # REQUIRED for US leads
+            "city": city,  # REQUIRED field
+            "source_url": source_url,  # REQUIRED field
+            "employee_count": employee_count,  # REQUIRED field
+            "region": safe_str(company.get("hq_location")),
+            "founded_year": safe_str(company.get("founded_year")),
+            "ownership_type": safe_str(company.get("ownership_type")),
+            "company_type": safe_str(company.get("company_type")),
+            "number_of_locations": safe_str(company.get("number_of_locations")),
+            "socials": company.get("socials", {}),
+            "source_type": lead_record.get("provenance", {}).get("source_type", "company_site"),
         }
 
         return legacy_lead
+
+def is_complete_lead(lead: Dict[str, Any]) -> bool:
+        """
+        Check if lead has all required fields for validator submission.
+        
+        Validates all 15 required fields plus state for US leads.
+        Returns False if any required field is missing or empty.
+        
+        Args:
+            lead: Lead dictionary to validate
+            
+        Returns:
+            True if lead has all required fields, False otherwise
+        """
+        # All 15 required fields for validator submission
+        REQUIRED_FIELDS = [
+            "business",      # Company name
+            "full_name",     # Contact full name
+            "first",         # First name
+            "last",          # Last name
+            "email",         # Email address
+            "role",          # Job title
+            "website",       # Company website
+            "industry",      # Primary industry
+            "sub_industry",  # Sub-industry
+            "country",       # Country
+            "city",          # City
+            "linkedin",      # Person LinkedIn URL
+            "company_linkedin",  # Company LinkedIn URL
+            "source_url",    # Source URL
+            "description",   # Company description
+            "employee_count" # Employee count
+        ]
+        
+        # Check all required fields are present and non-empty
+        for field in REQUIRED_FIELDS:
+            value = lead.get(field)
+            if not value:
+                return False
+            # Check if string is not empty after stripping whitespace
+            if isinstance(value, str) and not value.strip():
+                return False
+        
+        # Special check: state is required for US leads
+        country = lead.get("country", "").lower().strip()
+        us_aliases = ["united states", "usa", "us", "u.s.", "u.s.a.", "america", "united states of america"]
+        if country in us_aliases:
+            state = lead.get("state")
+            if not state or (isinstance(state, str) and not state.strip()):
+                return False
+        
+        return True
 
     async def run_lead_sorcerer_pipeline(
             num_leads: int,
@@ -424,6 +519,12 @@ else:
         Returns:
             List of leads in the format expected by the existing miner system
         """
+        # Check daily submission limit (prevents API calls when limit reached)
+        daily_limit_reached = os.getenv("DAILY_LIMIT_REACHED", "false").lower() == "true"
+        if daily_limit_reached:
+            print("🛑 Daily submission limit reached. Skipping API calls to conserve credits.")
+            return []
+        
         # Check if required environment variables are set
         required_env_vars = [
             "GSE_API_KEY", "GSE_CX", "OPENROUTER_KEY", "FIRECRAWL_KEY"
@@ -452,19 +553,46 @@ else:
 
             # Convert to legacy format
             legacy_leads = []
+            incomplete_count = 0
             for record in lead_records:
                 try:
                     legacy_lead = convert_lead_record_to_legacy_format(record)
 
-                    # Only include leads with valid email and business name
-                    if legacy_lead.get("email") and legacy_lead.get("business"):
+                    # Validate all required fields before submission
+                    if is_complete_lead(legacy_lead):
                         legacy_leads.append(legacy_lead)
+                    else:
+                        incomplete_count += 1
+                        # Log missing fields for debugging
+                        missing_fields = []
+                        REQUIRED_FIELDS = [
+                            "business", "full_name", "first", "last", "email", "role",
+                            "website", "industry", "sub_industry", "country", "city",
+                            "linkedin", "company_linkedin", "source_url", "description", "employee_count"
+                        ]
+                        for field in REQUIRED_FIELDS:
+                            value = legacy_lead.get(field)
+                            if not value or (isinstance(value, str) and not value.strip()):
+                                missing_fields.append(field)
+                        
+                        # Check state for US leads
+                        country = legacy_lead.get("country", "").lower().strip()
+                        us_aliases = ["united states", "usa", "us", "u.s.", "u.s.a.", "america"]
+                        if country in us_aliases:
+                            if not legacy_lead.get("state") or not str(legacy_lead.get("state", "")).strip():
+                                missing_fields.append("state")
+                        
+                        if missing_fields:
+                            print(f"⚠️ Skipping incomplete lead: missing {', '.join(missing_fields)}")
 
                 except Exception as e:
                     print(f"⚠️ Error converting lead record: {e}")
+                    incomplete_count += 1
                     continue
 
-            print(f"✅ Lead Sorcerer produced {len(legacy_leads)} valid leads")
+            print(f"✅ Lead Sorcerer produced {len(legacy_leads)} complete leads")
+            if incomplete_count > 0:
+                print(f"⚠️ Skipped {incomplete_count} incomplete leads (missing required fields)")
             return legacy_leads
 
         except Exception as e:
